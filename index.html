@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MY DREAM CITY — Online</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#9fd4ef;font-family:Arial,sans-serif}
+#hud{position:fixed;z-index:5;top:12px;left:12px;color:white;background:#142235dd;padding:12px 15px;border-radius:12px;line-height:1.6}
+#help{position:fixed;z-index:5;bottom:12px;left:12px;color:white;background:#142235dd;padding:10px 13px;border-radius:12px;font-size:13px}
+#panel{position:fixed;z-index:6;right:12px;top:12px;background:#142235ee;color:white;padding:12px;border-radius:12px;width:190px}
+button,input{padding:8px;border:0;border-radius:7px;margin:3px}
+button{cursor:pointer;background:#35b875;color:#071b13;font-weight:bold}
+#status{font-size:12px;color:#bdebd3}
+</style>
+</head>
+<body>
+<div id="hud">🏙️ <b>MY DREAM CITY</b><br>💵 Money: $<span id="money">500</span><br>🏡 Buildings: <span id="count">0</span><br>👥 Players: <span id="players">1</span></div>
+<div id="panel">
+<b>ONLINE CITY</b><br>
+<input id="room" value="my-city-room" placeholder="Room name">
+<button id="host">Create / Join</button>
+<div id="status">Not connected</div>
+<hr>
+<b>Build menu</b><br>
+<button onclick="build('house')">🏠 House ($200)</button>
+<button onclick="build('shop')">🛒 Shop ($300)</button>
+<button onclick="build('school')">🏫 School ($500)</button>
+<button onclick="build('clinic')">🏥 Clinic ($450)</button>
+<button onclick="build('restaurant')">🍕 Restaurant ($350)</button>
+</div>
+<div id="help">Click the game to play • WASD move • Mouse look • Space jump • B build at your position • R reset view<br>On phones/tablets: best played on a computer.</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+let scene,camera,renderer,player,socket=null,others={},money=500,buildings=0,keys={},yaw=0,pitch=0,locked=false;
+const moneyEl=document.getElementById('money'),countEl=document.getElementById('count');
+function mat(c){return new THREE.MeshStandardMaterial({color:c});}
+function box(x,y,z,sx,sy,sz,color){let m=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),mat(color));m.position.set(x,y,z);scene.add(m);return m;}
+function init(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x9fd4ef);scene.fog=new THREE.Fog(0x9fd4ef,45,180);
+ camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,500);
+ camera.position.set(0,2,12);
+ renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));document.body.appendChild(renderer.domElement);
+ scene.add(new THREE.HemisphereLight(0xffffff,0x64745a,2));
+ let sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(30,60,20);scene.add(sun);
+ box(0,-.3,0,220,.5,220,0x58a85c);
+ // Roads
+ box(0,-.02,0,14,.08,220,0x343a40);box(0,-.01,0,220,.08,14,0x343a40);
+ for(let i=-100;i<=100;i+=10){box(0,.04,i,.25,.02,4,0xf4df70);box(i,.04,0,4,.02,.25,0xf4df70);}
+ // sidewalks and city blocks
+ for(let x=-80;x<=80;x+=25)for(let z=-80;z<=80;z+=25){
+  if(Math.abs(x)<16||Math.abs(z)<16)continue;
+  box(x,0.15,z,18,.3,18,0x8d9997);
+  let h=5+Math.random()*12;
+  box(x, h/2+.3,z,7,h,7,[0xd8c7a8,0x9bb9c9,0xd5d9df,0xe0b9a1][Math.floor(Math.random()*4)]);
+  for(let yy=1.5;yy<h;yy+=2)for(let xx of [-2,0,2])box(x+xx,yy+.3,z-3.53,1,1,0.08,0x8bd4ef);
+ }
+ // park trees
+ for(let i=0;i<24;i++){let x=(Math.random()-.5)*180,z=(Math.random()-.5)*180;if(Math.abs(x)<12||Math.abs(z)<12)continue;box(x,1,z,0.6,2,0.6,0x795438);let crown=new THREE.Mesh(new THREE.SphereGeometry(1.6,10,8),mat(0x238344));crown.position.set(x,3,z);scene.add(crown);}
+ camera.position.set(0,2,12);
+ renderer.domElement.addEventListener('click',()=>renderer.domElement.requestPointerLock());
+ document.addEventListener('pointerlockchange',()=>locked=document.pointerLockElement===renderer.domElement);
+ document.addEventListener('mousemove',e=>{if(!locked)return;yaw-=e.movementX*.002;pitch-=e.movementY*.002;pitch=Math.max(-1.3,Math.min(1.3,pitch));});
+ document.addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyB')build('house');if(e.code==='KeyR'){camera.position.set(0,2,12);yaw=0;pitch=0;}});
+ document.addEventListener('keyup',e=>keys[e.code]=false);
+ addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+ animate();
+}
+function build(type){
+ const costs={house:200,shop:300,school:500,clinic:450,restaurant:350};let cost=costs[type];
+ if(money<cost){alert('Not enough money!');return;}
+ money-=cost;moneyEl.textContent=money;buildings++;countEl.textContent=buildings;
+ let dir=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw));let p=camera.position.clone().add(dir.multiplyScalar(9));p.y=0;
+ let colors={house:0xe7c69b,shop:0x54a8c9,school:0xe8d66b,clinic:0xffffff,restaurant:0xd98754};
+ let width=type==='school'?9:5, height=type==='school'?5:4;
+ box(p.x,height/2,p.z,width,height,width,colors[type]);
+ box(p.x,height+.3,p.z,width+.5,.5,width+.5,0x914b39);
+ let sign=box(p.x,height-1,p.z-width/2-.04,Math.min(width-1,5),.8,.08,0x24516b);
+ if(socket && socket.connected) socket.emit('build',{kind:type,x:p.x,y:height/2,z:p.z});
+}
+function makeOther(id){let g=new THREE.Group();let body=new THREE.Mesh(new THREE.CapsuleGeometry(.45,.9,4,8),mat(0x3366dd));body.position.y=1;g.add(body);scene.add(g);others[id]=g;}
+function connect(){
+ const room=document.getElementById('room').value.trim()||'my-city-room';
+ if(socket) socket.disconnect();
+ socket=io();
+ document.getElementById('status').textContent='Connecting to game server…';
+ socket.on('connect',()=>{
+   socket.emit('join-room',room);
+   document.getElementById('status').textContent='Connected to server • room: '+room;
+ });
+ socket.on('connect_error',()=>{
+   document.getElementById('status').textContent='Could not connect. Check the server URL / internet.';
+ });
+ socket.on('players',list=>{
+   for(const p of list){if(p.id===socket.id)continue;if(!others[p.id])makeOther(p.id);others[p.id].position.set(p.x,0,p.z);}
+   document.getElementById('players').textContent=Object.keys(others).length+1;
+ });
+ socket.on('player-joined',p=>{
+   if(p.id!==socket.id&&!others[p.id])makeOther(p.id);
+   document.getElementById('players').textContent=Object.keys(others).length+1;
+ });
+ socket.on('player-moved',p=>{
+   if(p.id===socket.id)return;
+   if(!others[p.id])makeOther(p.id);
+   others[p.id].position.set(p.x,0,p.z);
+ });
+ socket.on('player-left',id=>{
+   if(others[id]){scene.remove(others[id]);delete others[id];}
+   document.getElementById('players').textContent=Object.keys(others).length+1;
+ });
+ socket.on('building-added',b=>{
+   const h=b.kind==='school'?5:4,w=b.kind==='school'?9:5;
+   box(b.x,h/2,b.z,w,h,w,({house:0xe7c69b,shop:0x54a8c9,school:0xe8d66b,clinic:0xffffff,restaurant:0xd98754})[b.kind]||0xaaaaaa);
+ });
+}
+function animate(){
+ requestAnimationFrame(animate);
+ let forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw)),right=new THREE.Vector3(Math.cos(yaw),0,-Math.sin(yaw));
+ let speed=.18;if(keys.ShiftLeft)speed=.3;
+ if(keys.KeyW||keys.ArrowUp)camera.position.addScaledVector(forward,speed);
+ if(keys.KeyS||keys.ArrowDown)camera.position.addScaledVector(forward,-speed);
+ if(keys.KeyA||keys.ArrowLeft)camera.position.addScaledVector(right,-speed);
+ if(keys.KeyD||keys.ArrowRight)camera.position.addScaledVector(right,speed);
+ camera.position.y=2+(keys.Space?.7:0);
+ camera.rotation.order='YXZ';camera.rotation.y=yaw;camera.rotation.x=pitch;
+ if(socket&&socket.connected&&Math.random()<.18)socket.emit('move',{x:camera.position.x,z:camera.position.z});
+ renderer.render(scene,camera);
+}
+init();
+document.getElementById('host').onclick=connect;
+// Daily reward: one claim per calendar day on this device/browser.
+let today=new Date().toDateString(),last=localStorage.getItem('mdc-last'),streak=Number(localStorage.getItem('mdc-streak')||0);
+if(last!==today){streak=last===new Date(Date.now()-86400000).toDateString()?streak+1:1;let rewards=[100,200,400,700,1000,1500,5000];let reward=rewards[Math.min(streak-1,6)];money+=reward;localStorage.setItem('mdc-last',today);localStorage.setItem('mdc-streak',streak);moneyEl.textContent=money;setTimeout(()=>alert('Daily reward: $'+reward+'! Day '+streak),500);}
+</script>
+</body>
+</html>
